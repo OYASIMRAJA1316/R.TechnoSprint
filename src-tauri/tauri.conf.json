@@ -1,0 +1,52 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "R.TechnoSprint",
+  "version": "0.2.5",
+  "identifier": "com.rtechnosprint.app",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "R.TechnoSprint",
+        "width": 1360,
+        "height": 860,
+        "minWidth": 980,
+        "minHeight": 640
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "deb",
+      "rpm",
+      "appimage"
+    ],
+    "category": "Education",
+    "publisher": "R.TechnoSprint",
+    "copyright": "Copyright (c) 2026 R.TechnoSprint authors",
+    "license": "MIT",
+    "licenseFile": "../LICENSE",
+    "shortDescription": "Robotics, Physical AI and AI updates",
+    "longDescription": "Collects news, papers and code repositories for the fields you choose (Robotics, Physical AI and AI by default), groups them into technology topics with a local embedding model or an AI provider (Claude, Gemini or a local model), shows what is new, and explains any article from its link.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png"
+    ],
+    "linux": {
+      "deb": {
+        "depends": []
+      }
+    }
+  }
+}

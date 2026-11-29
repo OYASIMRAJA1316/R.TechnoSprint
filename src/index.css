@@ -1,0 +1,84 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+
+/* Light theme in the spirit of antigravity.google: white canvas, drifting coloured
+   dashes (ParticleBackground), black text and pill buttons, thin borders.
+   Domain hues = categorical slots 1–3 of the validated light palette (all-pairs CVD pass on #fff;
+   orange/aqua are < 3:1 contrast, so they are always paired with a text label). */
+@theme {
+  --color-surface: #ffffff;
+  --color-panel: #ffffff;
+  --color-panel-2: #f5f6f8;
+  --color-line: #e7e8eb;
+  --color-ink: #1b1c1f;
+  --color-ink-2: #5c6068;
+  --color-ink-3: #8c919a;
+  --color-ai: #257de0;
+  --color-robotics: #f47230;
+  --color-physical: #00b894;
+  --color-new: #b45309;
+  --color-good: #188038;
+  --color-bad: #c5221f;
+  --font-sans: "Inter Variable", "Inter", "Ubuntu", system-ui, sans-serif;
+}
+
+html, body, #root { height: 100%; }
+body {
+  margin: 0;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-feature-settings: "cv11", "ss01";
+  -webkit-font-smoothing: antialiased;
+  color-scheme: light;
+}
+::selection { background: #257de033; }
+* { scrollbar-width: thin; scrollbar-color: #d5d8dd transparent; }
+code { font-family: "JetBrains Mono", "Ubuntu Mono", ui-monospace, monospace; font-size: .92em; }
+
+/* Cards float over the particle field: near-opaque white, soft border, no heavy shadow. */
+.card {
+  background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--color-line);
+  border-radius: 20px;
+  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.03);
+}
+.btn {
+  display: inline-flex; align-items: center; gap: .45rem; padding: .5rem 1rem; border-radius: 999px;
+  border: 1px solid var(--color-line); background: #fff; color: var(--color-ink);
+  font-size: .85rem; font-weight: 500; cursor: pointer; transition: background .15s, border-color .15s;
+}
+.btn:hover { background: var(--color-panel-2); border-color: #d5d8dd; }
+.btn:disabled { opacity: .45; cursor: default; }
+.btn-primary { background: var(--color-ink); border-color: var(--color-ink); color: #fff; }
+.btn-primary:hover { background: #33353a; border-color: #33353a; }
+.input {
+  background: #fff; border: 1px solid var(--color-line); border-radius: 12px;
+  padding: .5rem .75rem; color: var(--color-ink); font-size: .875rem; outline: none;
+}
+.input:focus { border-color: var(--color-ink); }
+
+/* New topics: a quiet ink outline instead of a glow. */
+.is-new { border-color: var(--color-ink) !important; }
+
+@keyframes shimmer { 0% { background-position: -400px 0; } 100% { background-position: 400px 0; } }
+.skeleton {
+  background: linear-gradient(90deg, #f1f2f4 0%, #e7e9ec 50%, #f1f2f4 100%);
+  background-size: 800px 100%; animation: shimmer 1.4s infinite linear; border-radius: 16px;
+}
+@keyframes slidein { from { transform: translateX(32px); opacity: 0; } to { transform: none; opacity: 1; } }
+.drawer { animation: slidein .2s ease-out; }
+
+/* React Flow (Settings → Sources pipeline): light, minimal. */
+.react-flow { color-scheme: light; }
+.react-flow__attribution { display: none; }
+.react-flow__edge-path { stroke: #9aa0a6; stroke-width: 1.6; }
+.react-flow__edge.selected .react-flow__edge-path { stroke: var(--color-ink); stroke-width: 2.2; }
+.react-flow__handle { width: 10px; height: 10px; background: #fff; border: 2px solid var(--color-ink); }
+.react-flow__controls { box-shadow: none; border: 1px solid var(--color-line); border-radius: 12px; overflow: hidden; }
+.react-flow__controls-button { border-bottom: 1px solid var(--color-line); }
+
+@media (prefers-reduced-motion: reduce) {
+  .drawer, .skeleton { animation: none; }
+}
