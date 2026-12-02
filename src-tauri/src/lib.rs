@@ -5,8 +5,10 @@ pub mod gemini;
 pub mod json_source;
 pub mod openai_compat;
 pub mod prompts;
+pub mod rank;
 pub mod reader;
 pub mod db;
+pub mod dedupe;
 pub mod embed;
 pub mod models;
 pub mod sources;
@@ -74,18 +76,45 @@ mod commands {
     }
 
     #[tauri::command]
+    pub fn item_dups(core: State<'_, Arc<Core>>, id: i64) -> R<Vec<Item>> {
+        core.with_db(|c| db::item_dups(c, id)).map_err(e)
+    }
+
+    #[tauri::command]
+    pub fn split_dup(core: State<'_, Arc<Core>>, id: i64) -> R<()> {
+        core.with_db(|c| db::split_dup(c, id)).map_err(e)
+    }
+
+    #[tauri::command]
     pub fn set_item_read(core: State<'_, Arc<Core>>, id: i64, read: bool) -> R<()> {
-        core.with_db(|c| db::set_read(c, id, read)).map_err(e)
+        core.with_db(|c| db::set_read(c, id, read)).map_err(e)?;
+        if read {
+            core.signal(id, None, 0.3).map_err(e)?; // opened: weak interest
+        }
+        Ok(())
     }
 
     #[tauri::command]
     pub fn set_item_done(core: State<'_, Arc<Core>>, id: i64, done: bool) -> R<()> {
-        core.with_db(|c| db::set_done(c, id, done)).map_err(e)
+        core.with_db(|c| db::set_done(c, id, done)).map_err(e)?;
+        core.signal(id, None, if done { 1.0 } else { -1.0 }).map_err(e) // Done: strong interest (undo removes it)
     }
 
     #[tauri::command]
     pub fn delete_items(core: State<'_, Arc<Core>>, ids: Vec<i64>) -> R<usize> {
-        core.with_db(|c| db::delete_items(c, &ids)).map_err(e)
+        // Deleting one article is a weak "not interested" signal. Bulk deletes are housekeeping, not taste.
+        if ids.len() == 1 {
+            core.signal(ids[0], None, -0.7).map_err(e)?;
+        }
+        let n = core.with_db(|c| db::delete_items(c, &ids)).map_err(e)?;
+        core.recompute_scores().map_err(e)?;
+        Ok(n)
+    }
+
+    /// 👍 (1), 👎 (-1) or clear (0).
+    #[tauri::command]
+    pub fn rate_item(core: State<'_, Arc<Core>>, id: i64, value: i64) -> R<()> {
+        core.signal(id, Some(value.clamp(-1, 1)), 0.0).map_err(e)
     }
 
     #[tauri::command]
@@ -280,6 +309,9 @@ pub fn run() {
             commands::test_embedder,
             commands::save_text_file,
             commands::item_sources,
+            commands::item_dups,
+            commands::split_dup,
+            commands::rate_item,
             commands::set_item_read,
             commands::set_item_done,
             commands::delete_items,

@@ -12,12 +12,16 @@ export interface Item {
   publishedAt: number | null; fetchedAt: number; domain: string | null;
   summary: string | null; snippet: string; importance: number | null;
   refreshId: number | null; readAt: number | null; doneAt: number | null; explainedAt: number | null; topics: TopicRef[];
+  /** Near-duplicates: id of the story's main copy, and how many other copies this article has. */
+  dupOf: number | null; dupCount: number;
+  /** 👍 1 / 👎 -1 / 0, and the learned "For you" score 0–100 with its reason (null until personalised). */
+  rating: number; score: number | null; scoreWhy: string | null;
 }
 export interface ItemPage { items: Item[]; total: number }
 export type ItemStatus = "unread" | "read" | "done" | "notdone";
 export interface ItemQuery {
   domain?: Domain | null; topicId?: number; query?: string; refreshId?: number; source?: string;
-  sinceDays?: number; minImportance?: number; status?: ItemStatus; sort?: "newest" | "importance" | "done";
+  sinceDays?: number; minImportance?: number; status?: ItemStatus; sort?: "newest" | "importance" | "done" | "foryou";
   /** Only research papers (arXiv, Hugging Face papers, DOI pages…). */
   papers?: boolean;
   limit?: number; offset?: number;
@@ -58,6 +62,8 @@ export interface Dashboard {
   unseenNewTopics: TopicSummary[]; latestItems: Item[]; history: RefreshLog[];
   domainCounts: [string, number][]; perDay: [string, number][]; totalCostUsd: number;
   spend: SpendRow[]; activeAi: ActiveAi;
+  /** Best "For you" articles of the last 7 days (empty until personalised) and [liked, disliked] counts. */
+  forYou: Item[]; ratings: [number, number];
 }
 export interface Timeline { days: string[]; series: { topicId: number; name: string; domain: Domain; counts: number[] }[] }
 export interface Graph {
@@ -65,7 +71,7 @@ export interface Graph {
   links: { source: number; target: number; weight: number }[];
 }
 export interface Progress { stage: string; message: string; done: number; total: number; finished: boolean }
-export interface RefreshSummary { refreshId: number; newItems: number; newTopics: number; tagged: number; costUsd: number; errors: string[]; cleaned: number }
+export interface RefreshSummary { refreshId: number; newItems: number; newTopics: number; tagged: number; costUsd: number; errors: string[]; cleaned: number; duplicates: number }
 /** Mapping for the Custom JSON API type. Paths use dots; `link` may be a template like https://site/p/{id}. */
 export interface JsonMap { items: string; title: string; link: string; date: string; summary: string }
 export interface JsonInspect { suggested: JsonMap; itemCount: number; preview: [string, string][] }
@@ -114,6 +120,9 @@ export const api = {
   timeline: (domain: Domain | null, days = 45) => invoke<Timeline>("get_timeline", { domain: d(domain), days }),
   graph: (domain: Domain | null) => invoke<Graph>("get_graph", { domain: d(domain) }),
   refresh: () => invoke<RefreshSummary>("refresh"),
+  rateItem: (id: number, value: -1 | 0 | 1) => invoke<void>("rate_item", { id, value }),
+  itemDups: (id: number) => invoke<Item[]>("item_dups", { id }),
+  splitDup: (id: number) => invoke<void>("split_dup", { id }),
   explainItem: (id: number, force = false) => invoke<ItemExplainer>("explain_item", { id, force }),
   itemExplainer: (id: number) => invoke<ItemExplainer>("item_explainer", { id }),
   saveDomains: (domains: DomainDef[], renames: [string, string][], deletes: string[]) => invoke<SettingsView>("save_domains", { domains, renames, deletes }),

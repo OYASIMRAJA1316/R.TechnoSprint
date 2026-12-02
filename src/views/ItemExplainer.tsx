@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { AlertTriangle, BookOpen, ExternalLink, Lightbulb, ListChecks, Link2, RefreshCw, Users, X } from "lucide-react";
 import { ago, api, errText, type ItemExplainer as IE } from "../api";
 import { useApp } from "../store";
-import { DomainBadge } from "../components/ui";
+import { DomainBadge, RateButtons } from "../components/ui";
 
 const MATURITY: Record<string, string> = { research: "Research stage", emerging: "Emerging", production: "Production-ready" };
 
@@ -66,6 +66,7 @@ export default function ItemExplainer({ id }: { id: number }) {
                   Open original <ExternalLink size={12} />
                 </button>
               )}
+              {it && <div className="mt-2 flex items-center gap-2 text-[12px] text-ink-3"><RateButtons item={it} /> Rate this article to personalise “For you”</div>}
             </div>
             <button className="btn !p-2" onClick={() => openItem(null)} aria-label="Close"><X size={16} /></button>
           </div>

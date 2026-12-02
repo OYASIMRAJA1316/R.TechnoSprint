@@ -184,6 +184,21 @@ export default function Dashboard() {
           </div>
           <AiUsage d={d} onSettings={() => setView("settings")} />
           <div className="card p-5">
+            <SectionTitle right={d.forYou.length > 0 && <span className="text-[12px] text-ink-3">learned from {d.ratings[0]} liked · {d.ratings[1]} disliked</span>}>
+              Top for you this week
+            </SectionTitle>
+            {d.forYou.length > 0 ? (
+              d.forYou.filter((i) => !domain || i.domain === domain).map((i) => <ItemRow key={i.id} item={i} />)
+            ) : (
+              <p className="text-sm text-ink-3">
+                {d.ratings[0] >= 5
+                  ? "No unread picks from this week yet. Refresh for new articles, or sort the Feed by “For you”."
+                  : <>Rate a few articles with 👍 or 👎 (or mark them Done) and this card shows the ones most likely to interest you.
+                    {" "}{5 - d.ratings[0]} more liked article{5 - d.ratings[0] === 1 ? "" : "s"} needed.</>}
+              </p>
+            )}
+          </div>
+          <div className="card p-5">
             <SectionTitle right={<button className="text-[13px] font-medium text-ink hover:underline" onClick={() => setView("feed")}>Open feed →</button>}>
               Top stories from the latest refresh
             </SectionTitle>

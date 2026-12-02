@@ -68,7 +68,8 @@ function RefreshButton() {
       const s = await api.refresh();
       const warn = s.errors.length ? ` · ${s.errors.length} warning${s.errors.length > 1 ? "s" : ""}` : "";
       const cleaned = s.cleaned ? ` · ${s.cleaned} old articles removed` : "";
-      showToast(`Refresh done: +${s.newItems} items, +${s.newTopics} new topics${cleaned}${warn}`);
+      const dups = s.duplicates ? ` · ${s.duplicates} duplicate${s.duplicates > 1 ? "s" : ""} merged` : "";
+      showToast(`Refresh done: +${s.newItems} items, +${s.newTopics} new topics${dups}${cleaned}${warn}`);
     } catch (e) {
       showToast(`Refresh failed: ${errText(e)}`);
     } finally {

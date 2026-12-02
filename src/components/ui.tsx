@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import * as echarts from "echarts";
-import { BookOpen, Check, ExternalLink, Trash2 } from "lucide-react";
+import { BookOpen, Check, ChevronDown, ChevronUp, ExternalLink, Layers, Sparkles, ThumbsDown, ThumbsUp, Trash2 } from "lucide-react";
 import { ago, api, type Domain, type Item } from "../api";
 import { useApp } from "../store";
 
@@ -66,6 +66,39 @@ export function Importance({ n }: { n: number | null }) {
  * One article. Opening it marks it read (dimmed). ✓ Done saves it to My Bucket; 🗑 deletes it.
  * Pass `onChange` to update a list in place; otherwise the app reloads its views.
  */
+/** 👍 / 👎 for an article. Clicking the active one again clears it. Teaches the "For you" ranking. */
+export function RateButtons({ item, onRated }: { item: Item; onRated?: (rating: number) => void }) {
+  const [r, setR] = useState(item.rating);
+  useEffect(() => setR(item.rating), [item.rating]);
+  const bump = useApp((s) => s.bump);
+  const rate = async (v: -1 | 1) => {
+    const next = r === v ? 0 : v;
+    setR(next);
+    await api.rateItem(item.id, next as -1 | 0 | 1).catch(() => setR(r));
+    onRated?.(next);
+    bump();
+  };
+  const cls = (on: boolean) => `rounded-full border p-1.5 transition ${on ? "border-ink bg-ink text-white" : "border-line text-ink-3 hover:text-ink"}`;
+  return (
+    <span className="flex items-center gap-1">
+      <button onClick={() => rate(1)} className={cls(r === 1)} title="More like this" aria-label="Like"><ThumbsUp size={12} /></button>
+      <button onClick={() => rate(-1)} className={cls(r === -1)} title="Less like this" aria-label="Dislike"><ThumbsDown size={12} /></button>
+    </span>
+  );
+}
+
+/** "For you" score with the reason as a tooltip (shown once the app has learned enough). */
+export function ForYouBadge({ item }: { item: Item }) {
+  if (item.score == null) return null;
+  const s = Math.round(item.score);
+  return (
+    <span title={item.scoreWhy ?? undefined}
+      className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${s >= 80 ? "bg-ink text-white" : "border border-line text-ink-2"}`}>
+      <Sparkles size={10} /> For you {s}
+    </span>
+  );
+}
+
 export function ItemRow({ item, compact, onChange, selectable, selected, onSelect }: {
   item: Item; compact?: boolean;
   onChange?: (it: Item | null) => void;
@@ -98,8 +131,21 @@ export function ItemRow({ item, compact, onChange, selectable, selected, onSelec
   };
   const remove = async () => {
     await api.deleteItems([it.id]);
-    showToast("Article deleted");
+    showToast(it.dupCount ? `Story deleted (${it.dupCount + 1} copies)` : "Article deleted");
     changed(null);
+  };
+  // Other copies of the same story (near-duplicates from other sources).
+  const [dups, setDups] = useState<Item[] | null>(null);
+  const [showDups, setShowDups] = useState(false);
+  const toggleDups = async () => {
+    if (!showDups && dups === null) setDups(await api.itemDups(it.id).catch(() => []));
+    setShowDups(!showDups);
+  };
+  const notDup = async (d: Item) => {
+    await api.splitDup(d.id);
+    setDups((dups ?? []).filter((x) => x.id !== d.id));
+    showToast("Marked as not a duplicate. It will be grouped on the next Refresh.");
+    changed({ ...it, dupCount: Math.max(0, it.dupCount - 1) });
   };
   const read = !!it.readAt;
   return (
@@ -122,11 +168,32 @@ export function ItemRow({ item, compact, onChange, selectable, selected, onSelec
           <span>·</span>
           <span>{ago(it.publishedAt ?? it.fetchedAt)}</span>
           <Importance n={it.importance} />
+          <ForYouBadge item={it} />
           {read && !it.doneAt && <span>· read</span>}
           {it.topics.map((t) => <TopicChip key={t.id} id={t.id} name={t.name} />)}
+          {it.dupCount > 0 && (
+            <button onClick={toggleDups} title="The same story from other sources"
+              className="flex items-center gap-1 rounded-full border border-line px-2 py-0.5 text-[11px] text-ink-2 hover:border-ink-3">
+              <Layers size={11} /> +{it.dupCount} source{it.dupCount > 1 ? "s" : ""} {showDups ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+            </button>
+          )}
         </div>
+        {showDups && (
+          <div className="mt-2 space-y-1 border-l-2 border-line pl-3">
+            {dups === null && <div className="text-[12px] text-ink-3">Loading…</div>}
+            {dups?.map((d) => (
+              <div key={d.id} className="flex items-center gap-2 text-[12px]">
+                <button onClick={() => api.open(d.url)} className="min-w-0 truncate text-left text-ink-2 hover:underline" title={d.title}>
+                  <span className="text-ink-3">{d.source} · {ago(d.publishedAt ?? d.fetchedAt)} ·</span> {d.title}
+                </button>
+                <button onClick={() => notDup(d)} className="shrink-0 text-[11px] text-ink-3 underline hover:text-ink">Not a duplicate</button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
       <div className="flex shrink-0 items-start gap-1.5">
+        <RateButtons item={it} onRated={(rating) => setIt({ ...it, rating })} />
         <button onClick={() => openItem(it.id)} title="Explain this article"
           className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-[12px] transition ${it.explainedAt ? "border-line text-ink" : "border-line text-ink-2 opacity-70 hover:opacity-100 group-hover:opacity-100"}`}>
           <BookOpen size={12} /> {it.explainedAt ? "Explained" : "Explain"}

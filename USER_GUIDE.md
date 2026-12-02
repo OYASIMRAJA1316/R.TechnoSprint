@@ -40,6 +40,12 @@ Do this after installing and setting up (see [`README.md`](README.md)). It is al
 | **My Bucket** | Articles you marked **Done**. Kept until you remove them. |
 | **Settings** | **Sources pipeline** (node graph grouped by domain or arranged by hand, 2D/3D, Add with AI, Remove sources), **Domains** (with AI prompt for sources), **AI provider**, **Explainer** prompt, **Prices**, **Refresh** (grouping method Fast / Hybrid / AI, items per refresh, article retention) |
 
+## What's new in 0.2.7 (since 0.2.5)
+
+- **Same story, one row:** when several sources report the same news (including one Google News feed carrying it from many publishers), the Feed shows it once with **+N sources ▾**. The publisher's link is preferred, so **Explain** can read it. **Not a duplicate** undoes a merge.
+- **For you:** **👍 / 👎** on every article; the app also learns from Done, Explain and opening. After 5 liked articles, each article gets a **For you** score with a reason, the Feed can sort **For you**, and Updates shows **Top for you this week**. No AI cost.
+- Your earlier Done, read and explained articles count from the first start, and existing duplicates are merged once at the first start.
+
 ## What's new in 0.2.5 (since 0.2.0)
 
 - **New AI providers:** **Groq** (fast, free tier) and **DeepSeek** (low cost), each with its own card, key and model choice in **Settings → AI provider**.
@@ -76,6 +82,19 @@ Then click **Save & test** in that card. Without a working embedding model, the 
 - Topics made by Fast grouping get keyword-style names (e.g. "Smart Grid").
 - **AI grouping reuses your existing topics** whenever an article fits one, and does not create narrower copies (an article about robotaxi vandalism joins "Robotaxi Safety"). New topics are made only for techniques or areas no topic covers yet, so topics collect articles over weeks instead of one topic per story.
 
+## For you: ratings and personal ranking
+
+The app learns what you like and ranks articles for you. It uses no AI and costs nothing: it compares articles by meaning, using the stored embedding vectors, and by topic and source.
+
+- **👍 / 👎** on every article (Feed, Updates, topic lists and the explainer). Click again to clear.
+- The app also learns from what you do: **Done** (strong), **Explain** and **opening** an article (weak), and **deleting a single article** (weak "not interested"). Bulk deletes don't count.
+- After **5 liked articles**, every article gets a **✦ For you** score from 0 to 100. Hover over it to see why, e.g. *"Similar to 'DexLink…', which you liked"* or *"You liked 4 articles about Robot Manipulation"*.
+- **Feed → Sort → For you** lists the best matches first. **Updates → Top for you this week** shows the best unread picks of the last 7 days.
+- Ratings are kept even after an article is deleted or cleaned up, so the app doesn't forget.
+- Newest and Most important stay available, so you still see things outside your usual interests.
+
+Test on the author's data (30 liked articles): for each Done article, the app was trained without it and ranked it at the **80th percentile on average** (median); random would be about 50.
+
 ## Your own domains
 
 **Settings → Domains** lists the fields the app follows (default: Robotics, Physical AI, AI).
@@ -93,6 +112,7 @@ New articles are sorted into the new domains from the next **Refresh**. Filters,
 - **Refresh only some domains:** click **▾** next to Refresh, tick the domains you want, and click **Refresh selected**. Only those domains' sources are fetched and their articles grouped, which is faster; other domains' waiting articles stay queued. Your choice is saved, so the button then reads e.g. "Refresh 2 of 4". Choose **All** to go back. Example on real data: all 38 sources in 14 s, Robotics only (17 sources) in 7 s, with Fast grouping.
 - **Opening** an article (it opens in your browser) dims it as *read*.
 - **Mark done** saves an article to **My Bucket**. **🗑** deletes it. Deleted articles never come back on later refreshes, even when you refresh the same domain again. The app remembers their (normalized) links: tracking tags, `www.`, trailing `/`, and arXiv versions or pdf/abs links count as the same article. The same story at a **different link** (e.g. another news site) can still arrive once. Deleting a *source* does not delete its articles. There is no undo for deletes yet.
+- **Same story, several sources:** when the same story arrives from different sources within 5 days (for example *The Robot Report* and a Google News copy, or one Google News feed carrying the same news from Reuters, Forbes and others), the Feed shows it **once**, with **+N sources ▾** to see the other copies. The publisher's own link is preferred over Google News, so **Explain** can read it. Counts, charts and topics count each story once. If two articles were merged by mistake, open **+N sources** and click **Not a duplicate**. Deleting a story deletes all its copies.
 - **Feed → Select** deletes many articles at once; **Delete all matching** removes everything the current filters show (it asks first).
 - **Settings → Refresh → Keep articles for N days** (default 60, 0 = forever). Older articles not in My Bucket are removed at start-up and after each refresh.
 

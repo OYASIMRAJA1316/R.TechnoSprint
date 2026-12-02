@@ -15,7 +15,7 @@ export default function Feed() {
   const [sinceDays, setSinceDays] = useState(0);
   const [minImp, setMinImp] = useState(0);
   const [status, setStatus] = useState<"" | ItemStatus>("");
-  const [sort, setSort] = useState<"newest" | "importance">("newest");
+  const [sort, setSort] = useState<"newest" | "importance" | "foryou">("newest");
   const [papers, setPapers] = useState(false);
   const [limit, setLimit] = useState(PAGE);
 
@@ -81,7 +81,7 @@ export default function Feed() {
         <Select label="Importance" value={minImp} onChange={setMinImp} options={[[0, "All"], [3, "3+"], [4, "4+"], [5, "5 only"]]} />
         <Select label="Status" value={status} onChange={setStatus}
           options={[["", "All"], ["unread", "Unread"], ["read", "Read"], ["done", "Done (in bucket)"], ["notdone", "Not done"]]} />
-        <Select label="Sort" value={sort} onChange={setSort} options={[["newest", "Newest"], ["importance", "Most important"]]} />
+        <Select label="Sort" value={sort} onChange={setSort} options={[["newest", "Newest"], ["importance", "Most important"], ["foryou", "For you"]]} />
         <label className="flex cursor-pointer items-center gap-2 text-sm" title="arXiv, Hugging Face papers, DOI pages, OpenReview, Nature, IEEE Xplore, bioRxiv">
           <input type="checkbox" className="h-4 w-4 accent-[#1b1c1f]" checked={papers} onChange={(e) => setPapers(e.target.checked)} />
           Papers only

@@ -17,6 +17,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
+/// Version of the near-duplicate rule. 2: Google News copies from different publishers can merge.
+pub const DEDUPE_PASS: u32 = 2;
+
 /// Price of one model in USD per million tokens (editable in Settings).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,6 +88,11 @@ pub struct Settings {
     pub ai_no_think: bool,
     /// Domains the Refresh button covers (empty = all). Chosen in the Refresh ▾ menu.
     pub refresh_domains: Vec<String>,
+    /// Version of the near-duplicate pass last run over all stored articles (re-run when the rule
+    /// improves; see `DEDUPE_PASS`).
+    pub dedupe_pass: u32,
+    /// Set after earlier Done / read / explained articles were turned into rating signals (once).
+    pub ratings_seeded: bool,
 }
 
 impl Default for Settings {
@@ -112,6 +120,8 @@ impl Default for Settings {
             hybrid_ai_share: 0.3,
             ai_no_think: true,
             refresh_domains: vec![],
+            dedupe_pass: 0,
+            ratings_seeded: false,
         }
     }
 }
@@ -192,6 +202,8 @@ pub struct RefreshSummary {
     pub errors: Vec<String>,
     /// Old articles removed by the retention cleanup after this refresh.
     pub cleaned: usize,
+    /// New articles recognised as another copy of a story already in the feed.
+    pub duplicates: usize,
 }
 
 struct FastOutcome {
@@ -226,7 +238,116 @@ impl Core {
         };
         // Retention cleanup at startup (articles in My Bucket are never removed).
         let _ = core.cleanup();
+        // One time: find near-duplicates among articles stored before de-duplication existed
+        // (stored vectors and titles only; no network).
+        let _ = core.backfill_dedupe();
+        // One time: earlier Done / read / explained articles become rating signals, so "For you"
+        // starts from what the user already did.
+        let _ = core.seed_ratings();
         Ok(core)
+    }
+
+    pub fn seed_ratings(&self) -> Result<()> {
+        let mut s = self.settings();
+        if s.ratings_seeded {
+            return Ok(());
+        }
+        let model = s.embed_model.clone();
+        self.with_db(|c| {
+            let mut st = c.prepare(
+                "SELECT id, (CASE WHEN done_at IS NOT NULL THEN 1.0 ELSE 0 END)
+                          + (CASE WHEN explained_at IS NOT NULL THEN 0.5 ELSE 0 END)
+                          + (CASE WHEN read_at IS NOT NULL AND done_at IS NULL THEN 0.3 ELSE 0 END)
+                 FROM items WHERE dup_of IS NULL AND (done_at IS NOT NULL OR explained_at IS NOT NULL OR read_at IS NOT NULL)",
+            )?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            for (id, w) in rows {
+                db::record_signal(c, id, None, w, &model)?;
+            }
+            Ok(())
+        })?;
+        s.ratings_seeded = true;
+        self.save_settings(&s)?;
+        self.recompute_scores()
+    }
+
+    /// Records a rating signal and re-ranks "For you" (cheap: no AI, runs on stored vectors).
+    pub fn signal(&self, item_id: i64, explicit: Option<i64>, implicit: f64) -> Result<()> {
+        let model = self.settings().embed_model;
+        self.with_db(|c| db::record_signal(c, item_id, explicit, implicit, &model))?;
+        self.recompute_scores()
+    }
+
+    /// Re-trains the preference model from all ratings and scores every article.
+    pub fn recompute_scores(&self) -> Result<()> {
+        let model = self.settings().embed_model;
+        self.with_db(|c| {
+            let examples = db::rating_examples(c, &model)?;
+            match crate::rank::train(&examples) {
+                Some(m) => {
+                    let targets = db::score_targets(c, &model)?;
+                    let scores = crate::rank::score_all(&m, &targets);
+                    db::save_scores(c, Some(&scores))
+                }
+                None => db::save_scores(c, None),
+            }
+        })
+    }
+
+    /// De-duplication pass over all stored articles, once per rule version (`DEDUPE_PASS`).
+    pub fn backfill_dedupe(&self) -> Result<usize> {
+        let mut s = self.settings();
+        if s.dedupe_pass >= DEDUPE_PASS {
+            return Ok(0);
+        }
+        let model = s.embed_model.clone();
+        let n = self.with_db(|c| {
+            let cands = db::dedupe_candidates(c, 0)?;
+            let vecs = db::vectors(c, &model)?;
+            let links = db::dup_links(c)?;
+            let stories = crate::dedupe::stories(&cands, None, &vecs, &links);
+            db::apply_stories(c, &stories)
+        })?;
+        s.dedupe_pass = DEDUPE_PASS;
+        self.save_settings(&s)?;
+        Ok(n)
+    }
+
+    /// Recognises new articles of a refresh that are another copy of a story (same story from a
+    /// different source within a few days). Vectors for the new articles are made here when the
+    /// embedding server is reachable (they are reused by Fast grouping); without it, titles alone
+    /// decide. Returns how many new articles became duplicates.
+    async fn dedupe_refresh(&self, rid: i64) -> Result<usize> {
+        use crate::embed::{self, Embedder};
+        let s = self.settings();
+        let new = self.with_db(|c| db::refresh_items(c, rid))?;
+        if new.is_empty() {
+            return Ok(0);
+        }
+        let model = s.embed_model.clone();
+        let mut vecs = self.with_db(|c| db::vectors(c, &model))?;
+        let missing: Vec<&(i64, String, String)> = new.iter().filter(|n| !vecs.contains_key(&n.0)).collect();
+        if !missing.is_empty() {
+            let emb = Embedder::new(self.http.clone(), &s.embed_base_url, &s.embed_model);
+            let texts: Vec<String> = missing.iter().map(|n| embed::item_text(&n.1, &n.2)).collect();
+            if let Ok(vs) = emb.embed(&texts).await {
+                let pairs: Vec<(i64, Vec<f32>)> = missing.iter().map(|n| n.0).zip(vs).collect();
+                self.with_db(|c| db::save_vectors(c, &model, &pairs))?;
+                vecs.extend(pairs);
+            }
+        }
+        let new_ids: std::collections::HashSet<i64> = new.iter().map(|n| n.0).collect();
+        self.with_db(|c| {
+            let since = c.query_row(
+                "SELECT MIN(COALESCE(published_at,fetched_at)) FROM items WHERE refresh_id=?1",
+                rusqlite::params![rid],
+                |r| r.get::<_, i64>(0),
+            )? - crate::dedupe::WINDOW_DAYS * 86400;
+            let cands = db::dedupe_candidates(c, since)?;
+            let links = db::dup_links(c)?;
+            let stories = crate::dedupe::stories(&cands, Some(&new_ids), &vecs, &links);
+            db::apply_stories(c, &stories)
+        })
     }
 
     pub fn with_db<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
@@ -609,6 +730,18 @@ impl Core {
         }
         let new_items = self.with_db(|c| db::insert_items(c, &raw, rid))?;
         emit("store", format!("{new_items} new items stored"), total, total);
+        let duplicates = if new_items > 0 {
+            emit("store", "Checking for the same story from several sources…".into(), total, total);
+            match self.dedupe_refresh(rid).await {
+                Ok(n) => n,
+                Err(e) => {
+                    errors.push(format!("Duplicate check skipped ({e})."));
+                    0
+                }
+            }
+        } else {
+            0
+        };
 
         let mut tagged = 0usize;
         let mut new_topics = 0usize;
@@ -687,6 +820,12 @@ impl Core {
             Ok(ai) => (self.settings().cost(ai.provider(), &ai.tag_model(), &usage), ai.tag_model()),
             Err(_) => (0.0, String::new()),
         };
+        // Duplicates take the domain of their (now grouped) main copy.
+        self.with_db(db::sync_dups)?;
+        // New articles get a "For you" score (when the app has learned enough).
+        if let Err(e) = self.recompute_scores() {
+            errors.push(format!("For you ranking skipped ({e})."));
+        }
         self.with_db(|c| {
             // Only when the AI actually ran (Fast grouping alone uses no AI tokens).
             if !tag_model.is_empty() && usage.input_tokens + usage.output_tokens > 0 {
@@ -703,7 +842,7 @@ impl Core {
             total: 1,
             finished: true,
         });
-        Ok(RefreshSummary { refresh_id: rid, new_items, new_topics, tagged, cost_usd: cost, errors, cleaned })
+        Ok(RefreshSummary { refresh_id: rid, new_items, new_topics, tagged, cost_usd: cost, errors, cleaned, duplicates })
     }
 
     // ---------- topic cards ----------
@@ -739,10 +878,16 @@ impl Core {
 
         // 2. Vectors for the new articles and the domain descriptions.
         emit("tag", format!("Fast grouping {} new articles…", pending.len()), 0, 1);
-        let texts: Vec<String> = pending.iter().map(|p| embed::item_text(&p.title, &p.snippet)).collect();
-        let pv = emb.embed(&texts).await?;
-        let pairs: Vec<(i64, Vec<f32>)> = pending.iter().map(|p| p.id).zip(pv.iter().cloned()).collect();
-        self.with_db(|c| db::save_vectors(c, &model, &pairs))?;
+        // (The duplicate check usually made them already; only missing ones are embedded.)
+        let todo: Vec<&db::UntaggedItem> = pending.iter().filter(|p| !vecs.contains_key(&p.id)).collect();
+        if !todo.is_empty() {
+            let texts: Vec<String> = todo.iter().map(|p| embed::item_text(&p.title, &p.snippet)).collect();
+            let fresh = emb.embed(&texts).await?;
+            let pairs: Vec<(i64, Vec<f32>)> = todo.iter().map(|p| p.id).zip(fresh).collect();
+            self.with_db(|c| db::save_vectors(c, &model, &pairs))?;
+            vecs.extend(pairs);
+        }
+        let pv: Vec<Vec<f32>> = pending.iter().map(|p| vecs.get(&p.id).cloned().unwrap_or_default()).collect();
         let dtexts: Vec<String> = domains.iter().map(|d| format!("{}: {}", d.name, d.description)).collect();
         let protos: Vec<(String, Vec<f32>)> = names.iter().cloned().zip(emb.embed(&dtexts).await?).collect();
 
@@ -850,6 +995,8 @@ impl Core {
     /// Explains one article: the app reads the link, then the active AI writes the card.
     /// Cached; `force` rewrites it.
     pub async fn explain_item(&self, id: i64, force: bool) -> Result<ItemExplainer> {
+        // Opening an explainer is a weak "interested" signal.
+        let _ = self.signal(id, None, 0.5);
         let item = self.with_db(|c| db::get_item(c, id))?;
         if !force {
             if let Some(card) = self.with_db(|c| db::get_explainer(c, id))? {
@@ -1103,6 +1250,97 @@ mod domain_tests {
         let again = core.with_db(|c| { let r = db::start_refresh(c)?; db::insert_items(c, &[raw("https://r.com/1", "AI")], r) }).unwrap();
         assert_eq!(again, 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod dedupe_live {
+    use super::*;
+
+    /// Runs the one-time duplicate pass on a COPY of real data and lists every merged story.
+    /// `TU_LIVE_DIR=… cargo test --no-default-features live_dedupe -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_dedupe() {
+        let dir = std::env::var("TU_LIVE_DIR").expect("TU_LIVE_DIR (a copy of the data folder)");
+        let core = Core::open(std::path::Path::new(&dir)).unwrap(); // runs backfill_dedupe
+        let rows: Vec<(i64, String, String, i64, String, String)> = core
+            .with_db(|c| {
+                let mut st = c.prepare(
+                    "SELECT m.id, m.source, m.title, d.id, d.source, d.title FROM items d JOIN items m ON m.id=d.dup_of ORDER BY m.id",
+                )?;
+                let r = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(r)
+            })
+            .unwrap();
+        let total: i64 = core.with_db(|c| Ok(c.query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0))?)).unwrap();
+        println!("articles: {total}  duplicates merged: {}", rows.len());
+        for (mid, ms, mt, did, ds, dt) in &rows {
+            println!("MAIN {mid} [{ms}] {mt}\n  DUP {did} [{ds}] {dt}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod rank_live {
+    use super::*;
+
+    /// Leave-one-out on a COPY of real data: for each Done article, train without it and report
+    /// where it ranks among all articles (random ≈ 50th percentile). Also prints the top 10.
+    /// `TU_LIVE_DIR=… cargo test --no-default-features live_rank -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_rank() {
+        let dir = std::env::var("TU_LIVE_DIR").expect("TU_LIVE_DIR (a copy of the data folder)");
+        let core = Core::open(std::path::Path::new(&dir)).unwrap(); // seeds ratings, scores
+        let model = core.settings().embed_model;
+        let (liked, disliked) = core.with_db(db::rating_counts).unwrap();
+        println!("signals: {liked} liked, {disliked} disliked");
+        let done: Vec<(i64, String)> = core
+            .with_db(|c| {
+                let mut st = c.prepare("SELECT r.item_id, r.url_key FROM ratings r JOIN items i ON i.id=r.item_id WHERE i.done_at IS NOT NULL")?;
+                let r = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(r)
+            })
+            .unwrap();
+        let targets = core.with_db(|c| db::score_targets(c, &model)).unwrap();
+        let mut pcts = vec![];
+        for (id, key) in &done {
+            let ex: Vec<crate::rank::Example> = core
+                .with_db(|c| {
+                    c.execute("CREATE TEMP TABLE IF NOT EXISTS held(k TEXT)", [])?;
+                    c.execute("DELETE FROM held", [])?;
+                    c.execute("INSERT INTO held VALUES (?1)", rusqlite::params![key])?;
+                    c.execute("UPDATE ratings SET url_key='held:'||url_key WHERE url_key IN (SELECT k FROM held)", [])?;
+                    let r = db::rating_examples(c, &model);
+                    // put it back unchanged: the held-out rating must not be used
+                    c.execute("UPDATE ratings SET url_key=substr(url_key,6) WHERE url_key LIKE 'held:%'", [])?;
+                    r
+                })
+                .unwrap();
+            // drop the held-out example (matched by its stored title)
+            let title: String = core.with_db(|c| Ok(c.query_row("SELECT title FROM items WHERE id=?1", rusqlite::params![id], |r| r.get(0))?)).unwrap();
+            let ex: Vec<_> = ex.into_iter().filter(|e| e.title != title).collect();
+            if let Some(m) = crate::rank::train(&ex) {
+                let s = crate::rank::score_all(&m, &targets);
+                if let Some(x) = s.iter().find(|x| x.0 == *id) {
+                    pcts.push(x.1);
+                    println!("  Done article {id}: percentile {}", x.1);
+                }
+            }
+        }
+        if !pcts.is_empty() {
+            let mut p = pcts.clone();
+            p.sort_by(|a, b| a.total_cmp(b));
+            println!("held-out Done articles: {}  mean percentile {:.1}  median {:.1}  (random ≈ 50)", p.len(), p.iter().sum::<f32>() / p.len() as f32, p[p.len() / 2]);
+        }
+        let top = core
+            .with_db(|c| db::list_items(c, &db::ItemFilter { sort: Some("foryou".into()), limit: 10, ..Default::default() }))
+            .unwrap();
+        println!("top 10 For you:");
+        for it in top {
+            println!("  {:>3} {} | {}", it.score.unwrap_or(-1.0), it.title.chars().take(60).collect::<String>(), it.score_why.unwrap_or_default());
+        }
     }
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "r-technosprint"
-version = "0.2.5"
+version = "0.2.7"
 authors = ["R.TechnoSprint authors"]
 license = "MIT"
 description = "Stay current on Robotics, Physical AI and AI"

@@ -103,6 +103,15 @@ pub struct Item {
     pub done_at: Option<i64>,
     /// When an explainer was written for this article (None = not explained yet).
     pub explained_at: Option<i64>,
+    /// Id of the story's main copy when this is a near-duplicate.
+    pub dup_of: Option<i64>,
+    /// Number of other copies of the same story (duplicates of this article).
+    pub dup_count: i64,
+    /// The user's 👍 (1) / 👎 (-1) / none (0).
+    pub rating: i64,
+    /// "For you" score 0–100 (None until the app has learned enough) and why.
+    pub score: Option<f64>,
+    pub score_why: Option<String>,
     pub topics: Vec<TopicRef>,
 }
 
@@ -206,6 +215,10 @@ pub struct Dashboard {
     pub per_day: Vec<(String, i64)>,
     pub total_cost_usd: f64,
     pub spend: Vec<SpendRow>,
+    /// Best "For you" articles of the last 7 days not yet done (empty until personalised).
+    pub for_you: Vec<Item>,
+    /// (liked, disliked) articles the ranking has learned from.
+    pub ratings: (i64, i64),
     pub active_ai: ActiveAi,
 }
 

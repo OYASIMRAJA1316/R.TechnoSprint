@@ -56,7 +56,8 @@ Explainers are saved, so opening one again is instant and free. If a page can't 
 The **Feed** lists every article. You can:
 - search by words, or filter by source, topic, date, importance and read/unread;
 - tick **Papers only** to see just research papers;
-- sort by newest or most important;
+- sort by newest, most important, or **For you** (what you are most likely to want, see below);
+- see each story **once**: when several sites report the same news, it appears as one article with **+N sources** to see the others;
 - mark articles **Done** to keep them, or delete the ones you don't need.
 
 ### 5. Keep what matters
@@ -69,6 +70,12 @@ The **Feed** lists every article. You can:
 - **Your own sources:** add any website feed in a visual map of your sources, grouped by field.
 - **Let any AI find sources for you:** the app writes a ready-made request you paste into ChatGPT, Gemini or Claude. Paste the answer back, and the app checks every link and adds the ones that work.
 - **Clean up in one go:** remove many sources at once, picked from a list grouped by field.
+
+### 7. Let it learn what you like
+- Press **👍** or **👎** on any article. The app also notices what you keep (**Done**), explain and open.
+- After about 5 liked articles, every article gets a **For you** score from 0 to 100, with a short reason such as *"Similar to an article you liked"*.
+- The **Updates** page shows your **Top for you this week**, and the Feed can be sorted **For you**.
+- It all happens on your computer, with no AI cost. Newest and Most important stay available, so you still see things outside your usual interests.
 
 ---
 
@@ -101,7 +108,7 @@ The **Updates** page shows how much each AI has cost so far, and **Clear usage**
 1. Open the app and press **Refresh** (or **Refresh ▾** for one field).
 2. Look at **New topics since you last looked** on the Updates page.
 3. Click a new topic, or a top story, and press **Explain**.
-4. **Mark done** anything worth keeping. It goes to **My Bucket**.
+4. **Mark done** anything worth keeping. It goes to **My Bucket**. Press **👍 / 👎** on articles you like or don't, so **Top for you** gets better.
 5. Once a week, check the **Timeline** and **Topic Map** to see which technologies are rising.
 
 ---

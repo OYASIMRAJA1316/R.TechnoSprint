@@ -105,6 +105,33 @@ fn migrate(c: &Connection) -> Result<()> {
         // JSON list of the domains a refresh covered ('[]' = all)
         c.execute_batch("ALTER TABLE refresh_log ADD COLUMN scope TEXT NOT NULL DEFAULT '[]';")?;
     }
+    if !has_col("items", "dup_of")? {
+        // Near-duplicates: dup_of = id of the story's main copy (NULL = a main article);
+        // not_dup = the user said "Not a duplicate" (never merged again).
+        c.execute_batch(
+            "ALTER TABLE items ADD COLUMN dup_of INTEGER;
+             ALTER TABLE items ADD COLUMN not_dup INTEGER NOT NULL DEFAULT 0;
+             CREATE INDEX IF NOT EXISTS idx_items_dup_of ON items(dup_of);",
+        )?;
+    }
+    if !has_col("items", "score")? {
+        // "For you" score 0–100 (NULL = not personalised yet) and the reason shown with it.
+        c.execute_batch("ALTER TABLE items ADD COLUMN score REAL; ALTER TABLE items ADD COLUMN score_why TEXT;")?;
+    }
+    // Ratings live apart from articles (keyed by link), so they survive delete and the 60-day
+    // cleanup. explicit = 👍 1 / 👎 -1 / 0; implicit = sum of Done, Explain, open, delete signals.
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS ratings(
+           url_key TEXT PRIMARY KEY,
+           item_id INTEGER,
+           title TEXT NOT NULL,
+           source TEXT NOT NULL,
+           topics TEXT NOT NULL DEFAULT '[]',
+           vec BLOB,
+           explicit INTEGER NOT NULL DEFAULT 0,
+           implicit REAL NOT NULL DEFAULT 0,
+           at INTEGER NOT NULL);",
+    )?;
     if !has_col("usage_log", "provider")? {
         // Provider label that made the call ('' = older rows: inferred from the model name)
         c.execute_batch("ALTER TABLE usage_log ADD COLUMN provider TEXT NOT NULL DEFAULT '';")?;
@@ -348,7 +375,7 @@ pub fn untagged_items_in(c: &Connection, limit: usize, hints: &[String]) -> Resu
         return untagged_items(c, limit);
     }
     let mut stmt = c.prepare(
-        "SELECT id,title,source,snippet,domain_hint FROM items WHERE tagged=0
+        "SELECT id,title,source,snippet,domain_hint FROM items WHERE tagged=0 AND dup_of IS NULL
          AND domain_hint IN (SELECT value FROM json_each(?2))
          ORDER BY COALESCE(published_at,fetched_at) DESC LIMIT ?1",
     )?;
@@ -362,7 +389,7 @@ pub fn untagged_items_in(c: &Connection, limit: usize, hints: &[String]) -> Resu
 
 pub fn untagged_items(c: &Connection, limit: usize) -> Result<Vec<UntaggedItem>> {
     let mut stmt = c.prepare(
-        "SELECT id,title,source,snippet,domain_hint FROM items WHERE tagged=0
+        "SELECT id,title,source,snippet,domain_hint FROM items WHERE tagged=0 AND dup_of IS NULL
          ORDER BY COALESCE(published_at,fetched_at) DESC LIMIT ?1",
     )?;
     let rows = stmt
@@ -374,7 +401,7 @@ pub fn untagged_items(c: &Connection, limit: usize) -> Result<Vec<UntaggedItem>>
 }
 
 pub fn count_untagged(c: &Connection) -> Result<i64> {
-    Ok(c.query_row("SELECT COUNT(*) FROM items WHERE tagged=0", [], |r| r.get(0))?)
+    Ok(c.query_row("SELECT COUNT(*) FROM items WHERE tagged=0 AND dup_of IS NULL", [], |r| r.get(0))?)
 }
 
 /// Topic names ordered by size, used to steer Claude toward reusing names.
@@ -475,7 +502,7 @@ pub fn save_vectors(c: &Connection, model: &str, list: &[(i64, Vec<f32>)]) -> Re
 
 /// Already-grouped articles: (id, title, snippet, domain, grouped_by_ai).
 pub fn labelled(c: &Connection) -> Result<Vec<(i64, String, String, String, bool)>> {
-    let mut st = c.prepare("SELECT id, title, snippet, domain, COALESCE(tag_method,'ai')='ai' FROM items WHERE tagged=1 AND domain IS NOT NULL")?;
+    let mut st = c.prepare("SELECT id, title, snippet, domain, COALESCE(tag_method,'ai')='ai' FROM items WHERE tagged=1 AND domain IS NOT NULL AND dup_of IS NULL")?;
     let rows = st
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -527,7 +554,9 @@ pub fn apply_fast(c: &Connection, item_id: i64, domain: &str, summary: &str, imp
 // ---------- queries for the UI ----------
 
 const ITEM_COLS: &str =
-    "i.id,i.url,i.title,i.source,i.published_at,i.fetched_at,i.domain,i.summary,i.snippet,i.importance,i.refresh_id,i.read_at,i.done_at,i.explained_at";
+    "i.id,i.url,i.title,i.source,i.published_at,i.fetched_at,i.domain,i.summary,i.snippet,i.importance,i.refresh_id,i.read_at,i.done_at,i.explained_at,\
+     i.dup_of,(SELECT COUNT(*) FROM items d WHERE d.dup_of=i.id),\
+     COALESCE((SELECT r.explicit FROM ratings r WHERE r.url_key=i.url_key),0),i.score,i.score_why";
 
 fn row_to_item(r: &rusqlite::Row) -> rusqlite::Result<Item> {
     Ok(Item {
@@ -545,6 +574,11 @@ fn row_to_item(r: &rusqlite::Row) -> rusqlite::Result<Item> {
         read_at: r.get(11)?,
         done_at: r.get(12)?,
         explained_at: r.get(13)?,
+        dup_of: r.get(14)?,
+        dup_count: r.get(15)?,
+        rating: r.get(16)?,
+        score: r.get(17)?,
+        score_why: r.get(18)?,
         topics: vec![],
     })
 }
@@ -588,7 +622,7 @@ pub struct ItemFilter {
     pub min_importance: Option<i64>,
     /// "unread" | "read" | "done" | "notdone"
     pub status: Option<String>,
-    /// "newest" (default) | "importance" | "done"
+    /// "newest" (default) | "importance" | "done" | "foryou"
     pub sort: Option<String>,
     /// Only research papers (see `PAPER_URL`).
     pub papers: bool,
@@ -649,6 +683,10 @@ fn item_where(f: &ItemFilter) -> (String, Vec<rusqlite::types::Value>) {
     if f.papers {
         conds.push(PAPER_URL.into());
     }
+    // Duplicates are listed under their story's main copy, except when filtering by their source.
+    if f.source.as_ref().map_or(true, |s| s.is_empty()) {
+        conds.push("i.dup_of IS NULL".into());
+    }
     if !conds.is_empty() {
         sql.push_str(" WHERE ");
         sql.push_str(&conds.join(" AND "));
@@ -661,6 +699,7 @@ pub fn list_items(c: &Connection, f: &ItemFilter) -> Result<Vec<Item>> {
     let order = match f.sort.as_deref() {
         Some("importance") => "COALESCE(i.importance,0) DESC, COALESCE(i.published_at,i.fetched_at) DESC",
         Some("done") => "i.done_at DESC",
+        Some("foryou") => "COALESCE(i.score,-1) DESC, COALESCE(i.published_at,i.fetched_at) DESC",
         _ => "COALESCE(i.published_at,i.fetched_at) DESC",
     };
     let sql = format!("SELECT {ITEM_COLS}{from} ORDER BY {order} LIMIT ? OFFSET ?");
@@ -699,6 +738,232 @@ pub fn set_done(c: &Connection, id: i64, done: bool) -> Result<()> {
     Ok(())
 }
 
+// ---------- near-duplicates (stories) ----------
+
+/// Removes duplicates whose main copy no longer exists (deleted or cleaned up).
+pub fn delete_orphan_dups(c: &Connection) -> Result<usize> {
+    c.execute("DELETE FROM item_topics WHERE item_id IN (SELECT id FROM items WHERE dup_of IS NOT NULL AND dup_of NOT IN (SELECT id FROM items))", [])?;
+    Ok(c.execute("DELETE FROM items WHERE dup_of IS NOT NULL AND dup_of NOT IN (SELECT id FROM items)", [])?)
+}
+
+/// (id, title, snippet) of the articles stored by one refresh.
+pub fn refresh_items(c: &Connection, refresh_id: i64) -> Result<Vec<(i64, String, String)>> {
+    let mut st = c.prepare("SELECT id, title, snippet FROM items WHERE refresh_id=?1")?;
+    let rows = st.query_map(params![refresh_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Articles from `since` on (plus the main copies of duplicates in that range), for de-duplication.
+pub fn dedupe_candidates(c: &Connection, since: i64) -> Result<Vec<crate::dedupe::Cand>> {
+    let mut st = c.prepare(
+        "SELECT id, source, url, title, COALESCE(published_at,fetched_at), length(snippet), not_dup FROM items
+         WHERE (domain IS NULL OR domain<>'Other')
+           AND (COALESCE(published_at,fetched_at) >= ?1
+                OR id IN (SELECT dup_of FROM items WHERE dup_of IS NOT NULL AND COALESCE(published_at,fetched_at) >= ?1))
+         ORDER BY COALESCE(published_at,fetched_at)",
+    )?;
+    let rows = st
+        .query_map(params![since], |r| {
+            Ok(crate::dedupe::Cand {
+                id: r.get(0)?,
+                source: r.get(1)?,
+                url: r.get(2)?,
+                title: r.get(3)?,
+                ts: r.get(4)?,
+                snippet_len: r.get::<_, i64>(5)? as usize,
+                not_dup: r.get::<_, i64>(6)? != 0,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Existing (duplicate, main) links.
+pub fn dup_links(c: &Connection) -> Result<Vec<(i64, i64)>> {
+    let mut st = c.prepare("SELECT id, dup_of FROM items WHERE dup_of IS NOT NULL")?;
+    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Saves stories as (main, duplicates). When the main copy is not grouped yet but a duplicate is
+/// (e.g. a publisher's article arrives after the Google News copy), the duplicate's domain, topics,
+/// explainer, Done and read state move to the main copy, so nothing the user or the AI did is lost.
+/// Returns how many articles became duplicates.
+pub fn apply_stories(c: &Connection, stories: &[(i64, Vec<i64>)]) -> Result<usize> {
+    c.execute_batch("BEGIN")?;
+    let res = (|| -> Result<usize> {
+        let mut changed = 0;
+        for (main, dups) in stories {
+            c.execute("UPDATE items SET dup_of=NULL WHERE id=?1", params![main])?;
+            for d in dups {
+                let was: Option<i64> = c.query_row("SELECT dup_of FROM items WHERE id=?1", params![d], |r| r.get(0))?;
+                if was != Some(*main) {
+                    changed += 1;
+                }
+                let main_tagged: i64 = c.query_row("SELECT tagged FROM items WHERE id=?1", params![main], |r| r.get(0))?;
+                let dup_tagged: i64 = c.query_row("SELECT tagged FROM items WHERE id=?1", params![d], |r| r.get(0))?;
+                if main_tagged == 0 && dup_tagged == 1 {
+                    c.execute(
+                        "UPDATE items SET (domain, summary, importance, tagged, tag_method) =
+                           (SELECT domain, summary, importance, 1, tag_method FROM items WHERE id=?2) WHERE id=?1",
+                        params![main, d],
+                    )?;
+                    c.execute("UPDATE OR IGNORE item_topics SET item_id=?1 WHERE item_id=?2", params![main, d])?;
+                }
+                c.execute(
+                    "UPDATE items SET
+                       explainer_json = COALESCE(explainer_json, (SELECT explainer_json FROM items WHERE id=?2)),
+                       explained_at   = COALESCE(explained_at,   (SELECT explained_at   FROM items WHERE id=?2)),
+                       done_at        = COALESCE(done_at,        (SELECT done_at        FROM items WHERE id=?2)),
+                       read_at        = COALESCE(read_at,        (SELECT read_at        FROM items WHERE id=?2))
+                     WHERE id=?1",
+                    params![main, d],
+                )?;
+                c.execute("UPDATE items SET dup_of=?1 WHERE dup_of=?2", params![main, d])?;
+                c.execute("DELETE FROM item_topics WHERE item_id=?1", params![d])?;
+                c.execute("UPDATE items SET dup_of=?1 WHERE id=?2", params![main, d])?;
+            }
+        }
+        sync_dups(c)?;
+        Ok(changed)
+    })();
+    c.execute_batch(if res.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
+    res
+}
+
+/// Duplicates take their main copy's domain once it is grouped (they add no topic links, so topic
+/// counts and charts count each story once). Topic counts are refreshed.
+pub fn sync_dups(c: &Connection) -> Result<()> {
+    c.execute(
+        "UPDATE items SET domain=(SELECT m.domain FROM items m WHERE m.id=items.dup_of), tagged=1, tag_method='dup'
+         WHERE dup_of IS NOT NULL AND (SELECT m.tagged FROM items m WHERE m.id=items.dup_of)=1",
+        [],
+    )?;
+    recount_topics(c)
+}
+
+/// The other copies of a story (shown under "+N sources").
+pub fn item_dups(c: &Connection, id: i64) -> Result<Vec<Item>> {
+    let mut st = c.prepare(&format!("SELECT {ITEM_COLS} FROM items i WHERE i.dup_of=?1 ORDER BY COALESCE(i.published_at,i.fetched_at)"))?;
+    let rows = st.query_map(params![id], row_to_item)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// "Not a duplicate": the article becomes its own story again, is grouped on the next refresh and
+/// is never merged again.
+pub fn split_dup(c: &Connection, id: i64) -> Result<()> {
+    c.execute(
+        "UPDATE items SET dup_of=NULL, not_dup=1, tagged=0, domain=NULL, tag_method=NULL WHERE id=?1 AND dup_of IS NOT NULL",
+        params![id],
+    )?;
+    Ok(())
+}
+
+// ---------- ratings and "For you" ----------
+
+/// Records a rating signal for an article: `explicit` = Some(1 / -1 / 0) for 👍 / 👎 / clear,
+/// `implicit` = a weak signal added to earlier ones (kept within ±2). The article's title, source,
+/// topics and vector are copied, so the signal still counts after the article is deleted.
+pub fn record_signal(c: &Connection, item_id: i64, explicit: Option<i64>, implicit: f64, model: &str) -> Result<()> {
+    c.execute(
+        "INSERT INTO ratings(url_key, item_id, title, source, topics, vec, explicit, implicit, at)
+         SELECT i.url_key, i.id, i.title, i.source,
+                (SELECT COALESCE(json_group_array(t.name), '[]') FROM item_topics it JOIN topics t ON t.id=it.topic_id WHERE it.item_id=i.id),
+                (SELECT v.vec FROM item_vectors v WHERE v.item_id=i.id AND v.model=?4),
+                COALESCE(?2, 0), max(-2.0, min(2.0, ?3)), ?5
+         FROM items i WHERE i.id=?1
+         ON CONFLICT(url_key) DO UPDATE SET
+           item_id=excluded.item_id, title=excluded.title, source=excluded.source, topics=excluded.topics,
+           vec=COALESCE(excluded.vec, ratings.vec),
+           explicit=CASE WHEN ?2 IS NULL THEN ratings.explicit ELSE ?2 END,
+           implicit=max(-2.0, min(2.0, ratings.implicit + ?3)),
+           at=excluded.at",
+        params![item_id, explicit, implicit, model, now()],
+    )?;
+    Ok(())
+}
+
+/// Rated examples for training. An explicit 👍/👎 decides; otherwise the implicit sum does
+/// (weaker). Vectors come from the rating, or from the article if it still exists.
+pub fn rating_examples(c: &Connection, model: &str) -> Result<Vec<crate::rank::Example>> {
+    let mut st = c.prepare(
+        "SELECT r.title, r.source, r.topics,
+                COALESCE(r.vec, (SELECT v.vec FROM item_vectors v WHERE v.item_id=r.item_id AND v.model=?1)),
+                r.explicit, r.implicit
+         FROM ratings r WHERE r.explicit<>0 OR abs(r.implicit) >= 0.25
+         ORDER BY r.at DESC LIMIT 2000",
+    )?;
+    let rows = st
+        .query_map(params![model], |r| {
+            let topics: String = r.get(2)?;
+            let vec: Option<Vec<u8>> = r.get(3)?;
+            let explicit: i64 = r.get(4)?;
+            let implicit: f64 = r.get(5)?;
+            let label = if explicit != 0 { explicit as f32 } else { (implicit as f32).clamp(-1.0, 1.0) * 0.6 };
+            Ok(crate::rank::Example {
+                title: r.get(0)?,
+                source: r.get(1)?,
+                topics: serde_json::from_str(&topics).unwrap_or_default(),
+                vec: vec.map(|b| crate::embed::from_blob(&b)),
+                label,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Articles to score: main copies (not duplicates), not off-topic.
+pub fn score_targets(c: &Connection, model: &str) -> Result<Vec<crate::rank::Target>> {
+    let mut st = c.prepare(
+        "SELECT i.id, i.source,
+                (SELECT COALESCE(json_group_array(t.name), '[]') FROM item_topics it JOIN topics t ON t.id=it.topic_id WHERE it.item_id=i.id),
+                (SELECT v.vec FROM item_vectors v WHERE v.item_id=i.id AND v.model=?1), i.title
+         FROM items i WHERE i.dup_of IS NULL AND (i.domain IS NULL OR i.domain<>'Other')",
+    )?;
+    let rows = st
+        .query_map(params![model], |r| {
+            let topics: String = r.get(2)?;
+            let vec: Option<Vec<u8>> = r.get(3)?;
+            Ok(crate::rank::Target {
+                id: r.get(0)?,
+                title: r.get(4)?,
+                source: r.get(1)?,
+                topics: serde_json::from_str(&topics).unwrap_or_default(),
+                vec: vec.map(|b| crate::embed::from_blob(&b)),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Saves "For you" scores; with `None` (not enough ratings yet) all scores are cleared.
+pub fn save_scores(c: &Connection, scores: Option<&[(i64, f32, String)]>) -> Result<()> {
+    c.execute_batch("BEGIN")?;
+    let res = (|| -> Result<()> {
+        c.execute("UPDATE items SET score=NULL, score_why=NULL", [])?;
+        if let Some(list) = scores {
+            let mut st = c.prepare("UPDATE items SET score=?2, score_why=?3 WHERE id=?1")?;
+            for (id, s, why) in list {
+                st.execute(params![id, *s as f64, why])?;
+            }
+        }
+        Ok(())
+    })();
+    c.execute_batch(if res.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
+    res
+}
+
+/// (liked, disliked) counts as the model sees them.
+pub fn rating_counts(c: &Connection) -> Result<(i64, i64)> {
+    Ok(c.query_row(
+        "SELECT COALESCE(SUM(CASE WHEN explicit>0 OR (explicit=0 AND implicit>=0.25) THEN 1 ELSE 0 END),0),
+                COALESCE(SUM(CASE WHEN explicit<0 OR (explicit=0 AND implicit<=-0.25) THEN 1 ELSE 0 END),0)
+         FROM ratings",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
+}
+
 /// Topic item counts after items were removed.
 pub fn recount_topics(c: &Connection) -> Result<()> {
     c.execute_batch("UPDATE topics SET item_count = (SELECT COUNT(*) FROM item_topics WHERE topic_id = topics.id)")?;
@@ -710,7 +975,13 @@ pub fn delete_items(c: &Connection, ids: &[i64]) -> Result<usize> {
     if ids.is_empty() {
         return Ok(0);
     }
-    let list = ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    // Deleting a story deletes all its copies (its duplicates are remembered as deleted too).
+    let mut all: Vec<i64> = ids.to_vec();
+    let base = ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    let mut st = c.prepare(&format!("SELECT id FROM items WHERE dup_of IN ({base})"))?;
+    all.extend(st.query_map([], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?);
+    drop(st);
+    let list = all.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
     c.execute_batch("BEGIN")?;
     let res = (|| -> Result<usize> {
         c.execute(&format!("INSERT OR IGNORE INTO deleted_urls(url_key, at) SELECT url_key, {} FROM items WHERE id IN ({list})", now()), [])?;
@@ -741,6 +1012,7 @@ pub fn cleanup_old(c: &Connection, days: i64) -> Result<usize> {
     let res = (|| -> Result<usize> {
         c.execute("DELETE FROM item_topics WHERE item_id IN (SELECT id FROM items WHERE done_at IS NULL AND fetched_at < ?1)", params![cutoff])?;
         let n = c.execute("DELETE FROM items WHERE done_at IS NULL AND fetched_at < ?1", params![cutoff])?;
+        delete_orphan_dups(c)?;
         if n > 0 {
             recount_topics(c)?;
         }
@@ -889,6 +1161,7 @@ pub fn delete_domain_data(c: &Connection, name: &str) -> Result<usize> {
         c.execute(&format!("DELETE FROM item_topics WHERE item_id IN ({ids})"), params![name])?;
         c.execute(&format!("DELETE FROM item_vectors WHERE item_id IN ({ids})"), params![name])?;
         let n = c.execute(&format!("DELETE FROM items WHERE {DOMAIN_ITEMS} AND done_at IS NULL"), params![name])?;
+        delete_orphan_dups(c)?;
         recount_topics(c)?;
         c.execute("DELETE FROM topics WHERE domain=?1 AND item_count=0", params![name])?;
         Ok(n)
@@ -929,7 +1202,7 @@ fn history(c: &Connection, limit: usize) -> Result<Vec<RefreshLog>> {
 
 pub fn dashboard(c: &Connection, has_key: bool) -> Result<Dashboard> {
     let total_items: i64 =
-        c.query_row("SELECT COUNT(*) FROM items WHERE domain IS NULL OR domain<>'Other'", [], |r| r.get(0))?;
+        c.query_row("SELECT COUNT(*) FROM items WHERE (domain IS NULL OR domain<>'Other') AND dup_of IS NULL", [], |r| r.get(0))?;
     let total_topics: i64 = c.query_row("SELECT COUNT(*) FROM topics WHERE item_count>0", [], |r| r.get(0))?;
     let untagged_items = count_untagged(c)?;
     // All unseen topics: the screen filters by domain first, then shows a limited number of chips.
@@ -943,7 +1216,7 @@ pub fn dashboard(c: &Connection, has_key: bool) -> Result<Dashboard> {
     latest_items.truncate(30);
 
     let mut stmt = c.prepare(
-        "SELECT domain, COUNT(*) FROM items WHERE domain IS NOT NULL AND domain<>'Other' GROUP BY domain ORDER BY 2 DESC",
+        "SELECT domain, COUNT(*) FROM items WHERE domain IS NOT NULL AND domain<>'Other' AND dup_of IS NULL GROUP BY domain ORDER BY 2 DESC",
     )?;
     let domain_counts = stmt
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
@@ -955,7 +1228,7 @@ pub fn dashboard(c: &Connection, has_key: bool) -> Result<Dashboard> {
         (0..days).rev().map(|d| ((today - chrono::Duration::days(d)).to_string(), 0)).collect();
     let mut stmt = c.prepare(
         "SELECT date(COALESCE(published_at,fetched_at),'unixepoch') AS d, COUNT(*) FROM items
-         WHERE (domain IS NULL OR domain<>'Other') AND COALESCE(published_at,fetched_at) > ?1 GROUP BY d",
+         WHERE (domain IS NULL OR domain<>'Other') AND dup_of IS NULL AND COALESCE(published_at,fetched_at) > ?1 GROUP BY d",
     )?;
     let rows = stmt.query_map(params![now() - days * 86400], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
     for row in rows {
@@ -976,6 +1249,15 @@ pub fn dashboard(c: &Connection, has_key: bool) -> Result<Dashboard> {
         per_day,
         total_cost_usd: total_cost(c)?,
         spend: spend_by_model(c)?,
+        for_you: {
+            let personalised: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE score IS NOT NULL)", [], |r| r.get(0))?;
+            if personalised {
+                list_items(c, &ItemFilter { sort: Some("foryou".into()), since_days: Some(7), status: Some("notdone".into()), limit: 8, ..Default::default() })?
+            } else {
+                vec![]
+            }
+        },
+        ratings: rating_counts(c)?,
         active_ai: ActiveAi::default(),
     })
 }
@@ -1198,6 +1480,86 @@ mod scope_tests {
             apply_tag(&c, it.id, &t, r, &doms()).unwrap();
         }
         assert_eq!(dashboard(&c, true).unwrap().unseen_new_topics.len(), 45);
+    }
+
+    #[test]
+    fn stories_keep_user_work_count_once_and_delete_together() {
+        let c = open_memory().unwrap();
+        let doms = || vec!["Robotics".to_string(), "AI".to_string()];
+        let mk = |u: &str, t: &str, src: &str| RawItem { url: u.into(), title: t.into(), source: src.into(), published_at: Some(now() - 3600), snippet: "s".into(), domain_hint: "Robotics".into() };
+        let r1 = start_refresh(&c).unwrap();
+        insert_items(&c, &[mk("https://news.google.com/rss/articles/A", "Agile Robots raises $500M for production - The Robot Report", "Google News")], r1).unwrap();
+        let gn = untagged_items(&c, 10).unwrap()[0].id;
+        let tag = TagResult { reference: 1, relevant: true, domain: "Robotics".into(), summary: "x".into(), importance: 4, topics: vec!["Robot Funding".into()] };
+        apply_tag(&c, gn, &tag, r1, &doms()).unwrap();
+        set_done(&c, gn, true).unwrap();
+        save_explainer(&c, gn, &serde_json::json!({"headline": "h"})).unwrap();
+        // the publisher's copy arrives later
+        let r2 = start_refresh(&c).unwrap();
+        insert_items(&c, &[mk("https://www.therobotreport.com/agile", "Agile Robots raises $500M for production", "The Robot Report")], r2).unwrap();
+        let cands = dedupe_candidates(&c, 0).unwrap();
+        let new: std::collections::HashSet<i64> = refresh_items(&c, r2).unwrap().into_iter().map(|x| x.0).collect();
+        let st = crate::dedupe::stories(&cands, Some(&new), &HashMap::new(), &dup_links(&c).unwrap());
+        assert_eq!(apply_stories(&c, &st).unwrap(), 1);
+        let pubid = *new.iter().next().unwrap();
+        // the publisher's copy is the main one and took over topics, Done and the explainer
+        let f = ItemFilter { include_other: true, limit: 50, ..Default::default() };
+        let items = list_items(&c, &f).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!((items[0].id, items[0].dup_count), (pubid, 1));
+        assert!(items[0].done_at.is_some() && items[0].explained_at.is_some());
+        assert_eq!(items[0].topics.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), vec!["Robot Funding"]);
+        assert_eq!(count_untagged(&c).unwrap(), 0, "the main copy is grouped; duplicates are not queued");
+        let topic_count: i64 = c.query_row("SELECT item_count FROM topics WHERE name='Robot Funding'", [], |r| r.get(0)).unwrap();
+        assert_eq!(topic_count, 1, "the story counts once");
+        assert_eq!(item_dups(&c, pubid).unwrap()[0].id, gn);
+        // filtering by the duplicate's source still finds it
+        let by_src = ItemFilter { source: Some("Google News".into()), include_other: true, limit: 50, ..Default::default() };
+        assert_eq!(count_items(&c, &by_src).unwrap(), 1);
+        // "Not a duplicate": its own story again, regrouped, never merged again
+        split_dup(&c, gn).unwrap();
+        assert_eq!(count_items(&c, &f).unwrap(), 2);
+        assert_eq!(count_untagged(&c).unwrap(), 1);
+        let st = crate::dedupe::stories(&dedupe_candidates(&c, 0).unwrap(), None, &HashMap::new(), &dup_links(&c).unwrap());
+        assert!(st.is_empty());
+        // deleting a story deletes all its copies
+        c.execute("UPDATE items SET dup_of=?1, not_dup=0 WHERE id=?2", params![pubid, gn]).unwrap();
+        delete_items(&c, &[pubid]).unwrap();
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM items", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn ratings_survive_delete_and_for_you_sort() {
+        let c = open_memory().unwrap();
+        let r = start_refresh(&c).unwrap();
+        let mk = |u: &str| RawItem { url: u.into(), title: format!("T {u}"), source: "S".into(), published_at: Some(now() - 60), snippet: "s".into(), domain_hint: "AI".into() };
+        insert_items(&c, &[mk("https://a.com/1"), mk("https://a.com/2"), mk("https://a.com/3")], r).unwrap();
+        let ids: Vec<i64> = untagged_items(&c, 10).unwrap().iter().map(|x| x.id).collect();
+        record_signal(&c, ids[0], Some(1), 0.0, "m").unwrap();
+        record_signal(&c, ids[1], None, 0.3, "m").unwrap();
+        record_signal(&c, ids[1], None, 0.3, "m").unwrap(); // implicit adds up
+        record_signal(&c, ids[2], None, -0.7, "m").unwrap();
+        assert_eq!(rating_counts(&c).unwrap(), (2, 1));
+        // 👍 shows on the article; implicit stays within ±2
+        let f = ItemFilter { include_other: true, limit: 10, ..Default::default() };
+        let rated = list_items(&c, &f).unwrap().into_iter().find(|i| i.id == ids[0]).unwrap();
+        assert_eq!(rated.rating, 1);
+        for _ in 0..10 {
+            record_signal(&c, ids[1], None, 0.5, "m").unwrap();
+        }
+        let imp: f64 = c.query_row("SELECT implicit FROM ratings WHERE item_id=?1", params![ids[1]], |r| r.get(0)).unwrap();
+        assert!((imp - 2.0).abs() < 1e-9);
+        // the rating survives deleting the article
+        delete_items(&c, &[ids[2]]).unwrap();
+        assert_eq!(rating_counts(&c).unwrap(), (2, 1));
+        assert_eq!(rating_examples(&c, "m").unwrap().len(), 3);
+        // "For you" order follows the saved scores
+        save_scores(&c, Some(&[(ids[0], 10.0, "a".into()), (ids[1], 90.0, "b".into())])).unwrap();
+        let fy = list_items(&c, &ItemFilter { sort: Some("foryou".into()), include_other: true, limit: 10, ..Default::default() }).unwrap();
+        assert_eq!(fy[0].id, ids[1]);
+        assert_eq!(fy[0].score_why.as_deref(), Some("b"));
+        save_scores(&c, None).unwrap();
+        assert!(list_items(&c, &f).unwrap().iter().all(|i| i.score.is_none()));
     }
 
     #[test]
