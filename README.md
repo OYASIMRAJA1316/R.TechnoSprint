@@ -2,7 +2,7 @@
 
 A Linux desktop app that collects the latest papers, posts, news and code repos for the fields you follow (**Robotics, Physical AI and AI** by default), sorts them into technology topics, shows what is new, and explains any article in plain words.
 
-This page covers **installation, setup and troubleshooting**. For a demo walkthrough and video, see [`USER_GUIDE.md`](USER_GUIDE.md#your-first-demo-5-minutes). What it can do: [`WHAT_IT_CAN_DO.md`](WHAT_IT_CAN_DO.md) · How to use every feature: [`USER_GUIDE.md`](USER_GUIDE.md)
+This page covers **installation, setup and troubleshooting**. For a 5-minute demo walkthrough, see [`USER_GUIDE.md`](USER_GUIDE.md#your-first-demo-5-minutes). What it can do: [`WHAT_IT_CAN_DO.md`](WHAT_IT_CAN_DO.md) · How to use every feature: [`USER_GUIDE.md`](USER_GUIDE.md)
 
 ## Step 0: What you need
 
@@ -19,20 +19,20 @@ Download the package for your system from the **[latest release](../../releases/
 
 | Your system | File |
 | :--- | :--- |
-| Ubuntu, Debian, Mint | `R.TechnoSprint_0.2.5_amd64.deb` |
-| Fedora, RHEL, openSUSE | `R.TechnoSprint-0.2.5-1.x86_64.rpm` |
-| Any other Linux desktop | `R.TechnoSprint_0.2.5_amd64.AppImage` |
+| Ubuntu, Debian, Mint | `R.TechnoSprint_0.2.7_amd64.deb` |
+| Fedora, RHEL, openSUSE | `R.TechnoSprint-0.2.7-1.x86_64.rpm` |
+| Any other Linux desktop | `R.TechnoSprint_0.2.7_amd64.AppImage` |
 
 Then install it:
 
 ```bash
-sudo apt install ./R.TechnoSprint_0.2.5_amd64.deb          # Ubuntu / Debian / Mint
-sudo dnf install ./R.TechnoSprint-0.2.5-1.x86_64.rpm       # Fedora / RHEL / openSUSE (zypper)
+sudo apt install ./R.TechnoSprint_0.2.7_amd64.deb          # Ubuntu / Debian / Mint
+sudo dnf install ./R.TechnoSprint-0.2.7-1.x86_64.rpm       # Fedora / RHEL / openSUSE (zypper)
 # or the portable file (any distribution, no install):
-chmod +x R.TechnoSprint_0.2.5_amd64.AppImage && ./R.TechnoSprint_0.2.5_amd64.AppImage
+chmod +x R.TechnoSprint_0.2.7_amd64.AppImage && ./R.TechnoSprint_0.2.7_amd64.AppImage
 ```
 
-Use the full path if the file isn't in your current folder, e.g. `sudo apt install ~/Downloads/R.TechnoSprint_0.2.5_amd64.deb`. Then start **R.TechnoSprint** from the app menu.
+Use the full path if the file isn't in your current folder, e.g. `sudo apt install ~/Downloads/R.TechnoSprint_0.2.7_amd64.deb`. Then start **R.TechnoSprint** from the app menu.
 
 The packages are not signed yet, so `dnf` may warn about skipped OpenPGP checks. The AppImage needs a normal desktop system; on a minimal install, use the `.deb` / `.rpm` or first run `sudo apt install libgbm1 libegl1`. Tested on clean Ubuntu 22.04, Ubuntu 24.04 and Fedora 41.
 
@@ -170,19 +170,42 @@ sudo apt remove techno-updates
 rm -rf ~/.local/share/com.technoupdates.app
 ```
 
+## Build from source
+
+R.TechnoSprint is open source (MIT). To build the packages yourself:
+
+1. System packages (once, Ubuntu 22.04+ or similar):
+   ```bash
+   sudo apt update
+   sudo apt install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+     libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+   ```
+2. Rust (once): `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
+3. Node.js 20 or newer.
+4. Build:
+   ```bash
+   git clone https://github.com/OYASIMRAJA1316/R.TechnoSprint.git
+   cd R.TechnoSprint
+   npm install
+   npm run tauri build
+   ```
+   The packages are written to `src-tauri/target/release/bundle/deb/`, `.../rpm/` and `.../appimage/`.
+
+For development: `npm run tauri dev` runs the app with live reload, and `cd src-tauri && cargo test --no-default-features` runs the core tests.
+
 ## More
 
 | Document | For |
 | :--- | :--- |
 | [`WHAT_IT_CAN_DO.md`](WHAT_IT_CAN_DO.md) | A plain-language overview for new users |
-| [`USER_GUIDE.md`](USER_GUIDE.md) | Demo video and 5-minute demo, then every feature: screens, grouping, domains, daily use, sources, Custom JSON, privacy |
+| [`USER_GUIDE.md`](USER_GUIDE.md) | A 5-minute demo, then every feature: screens, grouping, domains, daily use, sources, Custom JSON, privacy |
 
 ## Help and feedback
 
 Found a bug, stuck during setup, or have an idea? Email **[oyasimraja1316@gmail.com](mailto:oyasimraja1316@gmail.com)**.
 
 Please include:
-- the app version (in your package file name, e.g. `0.2.5`) and your Linux version (e.g. Ubuntu 24.04);
+- the app version (in your package file name, e.g. `0.2.7`) and your Linux version (e.g. Ubuntu 24.04);
 - what you did, what you expected, and what happened;
 - a screenshot, and any message from the **Update log** (Updates page) or the error shown in the app.
 

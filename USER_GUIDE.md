@@ -2,17 +2,9 @@
 
 A demo walkthrough, then how to use every part of the app after it is installed. For installing and a first demo, see [`README.md`](README.md). For a plain overview, see [`WHAT_IT_CAN_DO.md`](WHAT_IT_CAN_DO.md).
 
-## ▶ Demo video
-
-<video src="assets/demo.mp4" controls width="100%"></video>
-
-[▶ Watch the demo (`assets/demo.mp4`)](assets/demo.mp4)
-
-> The video follows **Your first demo** below. If the player above is empty, open the link. GitHub only plays videos that were uploaded through its web editor; a VS Code preview or a local file viewer plays `assets/demo.mp4` directly.
-
 ## Your first demo (5 minutes)
 
-Do this after installing and setting up (see [`README.md`](README.md)). It is also the shot list for the demo video.
+Do this after installing and setting up (see [`README.md`](README.md)).
 
 | # | Do this | You see | Time |
 | :---: | :--- | :--- | :---: |
